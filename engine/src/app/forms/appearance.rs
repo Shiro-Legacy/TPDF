@@ -1012,6 +1012,11 @@ impl Frame {
         self.border.min(self.w / 2.0).min(self.h / 2.0).max(0.0)
     }
 
+    /// A round frame's outer radius: half the box less [`ROUND_INSET`].
+    fn round_radius(&self) -> f64 {
+        (self.w.min(self.h) / 2.0 - ROUND_INSET).max(0.0)
+    }
+
     /// The box less the border (and the 3-D edge of B and I).
     fn inner(&self) -> Area {
         let edge = match self.style {
@@ -1160,7 +1165,7 @@ impl Writer<'_> {
     fn frame_paint(&mut self, round: bool) {
         let f = self.frame;
         let (w, h) = (f.w, f.h);
-        let (cx, cy, r) = (w / 2.0, h / 2.0, w.min(h) / 2.0);
+        let (cx, cy, r) = (w / 2.0, h / 2.0, f.round_radius());
         if let Some(bg) = f.bg {
             if round {
                 let path = circle(cx, cy, r);
@@ -1656,6 +1661,14 @@ impl Writer<'_> {
         self.line(&content);
     }
 }
+
+/// How far a round frame stays inside its box, in points. With the ring's
+/// outer edge on the box itself, the form's /BBox clips its anti-aliased rim
+/// at the four points where the circle touches it, and viewers draw the ring
+/// thinner there than on the diagonals. Only the frame moves in: the mark is
+/// measured from the box as before, so a button whose circle is drawn
+/// elsewhere (a round XFA check button's, in the page content) keeps its dot.
+const ROUND_INSET: f64 = 0.5;
 
 /// A circle path of four Bézier arcs.
 fn circle(cx: f64, cy: f64, r: f64) -> String {

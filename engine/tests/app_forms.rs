@@ -3410,3 +3410,56 @@ fn a_choice_button_joins_its_group_in_one_undo_step() {
     );
     assert_eq!(reply["ok"], false, "{reply}");
 }
+
+/// A choice button's ring keeps half a point clear of its box. With the
+/// ring's outer edge on the box, the form's /BBox clipped its rim at the four
+/// points where the circle touches it, and viewers drew the ring thinner there
+/// than on the diagonals.
+#[test]
+fn a_choice_buttons_ring_stays_inside_its_box() {
+    let (mut engine, mut session) = session_with(hello());
+    let group = ok(
+        &mut engine,
+        &mut session,
+        json!({"op": "field-add", "page": 0, "kind": "radio", "name": "size", "kids": [
+            {"on": "Small", "rect": [72, 72, 84, 84]}, {"on": "Large", "rect": [72, 92, 84, 104]}]}),
+    );
+    let kid = dict(&session, group["widgetIds"][0].as_u64().unwrap() as u32);
+    let doc = doc(&session);
+    let states = doc
+        .dict_get(doc.dict_get(&kid, b"AP").as_dict().unwrap(), b"N")
+        .as_dict()
+        .unwrap();
+    assert_eq!(states.len(), 2);
+    for (state, form) in states {
+        let state = String::from_utf8_lossy(state);
+        let data = doc
+            .decoded_stream(form.as_reference().unwrap(), Default::default())
+            .unwrap();
+        let content = String::from_utf8(data).unwrap();
+        // The coordinates of every path the form draws.
+        let (mut points, mut run) = (Vec::new(), Vec::new());
+        for token in content.split_whitespace() {
+            match token.parse::<f64>() {
+                Ok(number) => run.push(number),
+                Err(_) if matches!(token, "m" | "c" | "l") => points.append(&mut run),
+                Err(_) => run.clear(),
+            }
+        }
+        assert!(!points.is_empty(), "{state}: {content}");
+        // A 12 pt box: nothing nearer its edge than half a point, the 1 pt
+        // ring's centre line a circle of radius 5 about the middle.
+        assert!(
+            points.iter().all(|p| (0.5..=11.5).contains(p)),
+            "{state}: {content}"
+        );
+        assert!(content.contains("1 w 11 6 m"), "{state}: {content}");
+        // The dot of the on state is measured from the box, as before: half
+        // of the box's half less the border.
+        assert_eq!(
+            content.contains("8.5 6 m"),
+            state != "Off",
+            "{state}: {content}"
+        );
+    }
+}
