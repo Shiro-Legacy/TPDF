@@ -43,9 +43,12 @@ pub const MARKER_KEY: &[u8] = b"TPDFXfa";
 /// writes `DATA_HASH_KEY`; version 1 files (without it) are still read
 /// (`reopen`). Version 3 splits an `lr-tb` line holding one subform alone
 /// across pages (`layout`); version 4 lays out again after a fill of a
-/// field that grows with its text (`signature`). An older file is laid out
-/// again at open (`Reason::LayoutChanged`).
-pub const MARKER_VERSION: i64 = 4;
+/// field that grows with its text (`signature`); version 5 draws a value
+/// too long for its fixed box smaller instead of cut off
+/// (`forms::appearance`), so the appearances an older file stores are
+/// written again. An older file is laid out again at open
+/// (`Reason::LayoutChanged`).
+pub const MARKER_VERSION: i64 = 5;
 /// The private key on a materialized terminal field holding the
 /// `DataPath` (as `Display` writes it) its value is written back to.
 pub const DATA_KEY: &[u8] = b"TPDFData";

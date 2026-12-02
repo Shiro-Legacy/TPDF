@@ -43,6 +43,10 @@ const MIN_AUTO_SIZE: f64 = 1.0;
 const MULTILINE_CAP: f64 = 12.0;
 const MULTILINE_MIN: f64 = 4.0;
 const MULTILINE_STEP: f64 = 0.25;
+/// A value that does not fit its box at the size /DA asks for is drawn
+/// smaller, down to this size, before it is cut off (as small as multiline
+/// auto size goes). A /DA size already below it is drawn as asked.
+const MIN_FIT_SIZE: f64 = MULTILINE_MIN;
 /// A list box's size when /DA asks for auto size.
 const LIST_SIZE: f64 = 12.0;
 /// Baseline to baseline, in em.
@@ -1316,7 +1320,9 @@ impl Writer<'_> {
 
     // -------------------------------------------------------------- layouts
 
-    /// One line, no wrapping (3.2.2), auto size when `size` is None.
+    /// One line, no wrapping (3.2.2), auto size when `size` is None. A line
+    /// wider than the box at the size asked for is drawn smaller, down to
+    /// `MIN_FIT_SIZE`, so a long value shows whole instead of cut off.
     fn single_line(&mut self, text: &str, size: Option<f64>, q: i64) {
         let (glyphs, lossy) = scripts::encode(text, &self.fonts_for());
         self.lossy |= lossy;
@@ -1326,15 +1332,21 @@ impl Writer<'_> {
         let area = self.frame.padded();
         let gbox = self.glyph_box(&glyphs);
         let width = text::advance(&glyphs) * self.scale;
-        let size = size.unwrap_or_else(|| {
-            let by_height = area.height() / (gbox.0 - gbox.1);
-            let by_width = if width > 0.0 {
-                area.width() / width
-            } else {
-                f64::INFINITY
-            };
-            floor2(by_height.min(by_width)).clamp(MIN_AUTO_SIZE, MAX_FONT_SIZE)
-        });
+        let by_width = if width > 0.0 {
+            area.width() / width
+        } else {
+            f64::INFINITY
+        };
+        let size = match size {
+            Some(size) if size > MIN_FIT_SIZE && by_width < size => {
+                floor2(by_width).clamp(MIN_FIT_SIZE, size)
+            }
+            Some(size) => size,
+            None => {
+                let by_height = area.height() / (gbox.0 - gbox.1);
+                floor2(by_height.min(by_width)).clamp(MIN_AUTO_SIZE, MAX_FONT_SIZE)
+            }
+        };
         let y = self.baseline(&area, gbox, size);
         let x = Self::align(&area, width, size, q);
         let mut state = self.begin_text();
@@ -1363,7 +1375,38 @@ impl Writer<'_> {
         };
         // Lines wrap in unscaled text space.
         let room = area.width() / self.scale;
+        // Whether every line with text is inside the box at `s` (the empty
+        // lines a value ends with draw nothing); a box too short for one
+        // line holds one all the same, cut by the box.
+        let inked = hard
+            .iter()
+            .rposition(|line| !line.is_empty())
+            .map_or(0, |i| i + 1);
+        let holds = |s: f64| -> bool {
+            let fit = fitting(s).max(1);
+            scripts::wrap(&hard[..inked], s, room, fit + 1).len() <= fit
+        };
         let size = match size {
+            // More lines than the box holds at the size asked for: the
+            // largest size on the auto size grid that holds them all, else
+            // `MIN_FIT_SIZE`. A smaller size never takes more lines and the
+            // box never holds fewer, so the sizes that hold are the low
+            // ones and a bisection finds the largest.
+            Some(size) if size > MIN_FIT_SIZE && !holds(size) => {
+                let steps = ((size - MIN_FIT_SIZE) / MULTILINE_STEP).ceil() as usize;
+                let at = |i: usize| (MIN_FIT_SIZE + i as f64 * MULTILINE_STEP).min(size);
+                // `low` holds (or is the minimum); `high` does not.
+                let (mut low, mut high) = (0, steps);
+                while high - low > 1 {
+                    let middle = low + (high - low) / 2;
+                    if holds(at(middle)) {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                at(low)
+            }
             Some(size) => size,
             None => {
                 let mut chosen = MULTILINE_MIN;

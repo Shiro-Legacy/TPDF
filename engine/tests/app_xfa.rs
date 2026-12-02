@@ -1512,6 +1512,87 @@ fn a_long_fill_grows_its_box_and_moves_what_follows() {
     assert!((rect(&short, 0)[3] - rect(&short, 0)[1] - box_h).abs() < 0.5);
 }
 
+/// A fixed one-line field as Designer writes it: 10 pt Arial, 260 pt wide,
+/// `hScrollPolicy="off"` (Acrobat stops the typing at the box's edge).
+const NARROW_TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.6/">
+<subform name="form1" layout="tb" locale="en_CA">
+  <pageSet>
+    <pageArea name="Page1" id="Page1">
+      <contentArea x="0pt" y="0pt" w="612pt" h="1008pt"/>
+      <medium stock="custom" short="612pt" long="1008pt"/>
+    </pageArea>
+  </pageSet>
+  <subform name="Page" w="612pt" h="1008pt">
+    <field name="To" x="99.5pt" y="195.805pt" w="260pt" h="19.195pt">
+      <ui><textEdit hScrollPolicy="off"><margin/></textEdit></ui>
+      <para vAlign="middle"/>
+      <font typeface="Arial"/>
+    </field>
+  </subform>
+</subform>
+</template>"#;
+
+/// A widget's /AP /N stream, decoded.
+fn normal_stream(doc: &Document<'_>, widget: &Dictionary) -> String {
+    let ap = get(doc, widget, b"AP").as_dict().unwrap();
+    let id = ap
+        .get(b"N".as_slice())
+        .and_then(Object::as_reference)
+        .unwrap();
+    String::from_utf8(doc.decoded_stream(id, Default::default()).unwrap()).unwrap()
+}
+
+/// The size of the one `Tf` in an appearance stream.
+fn tf_size(stream: &str) -> f64 {
+    let words: Vec<&str> = stream.split_whitespace().collect();
+    let at: Vec<usize> = (0..words.len()).filter(|&i| words[i] == "Tf").collect();
+    assert_eq!(at.len(), 1, "{stream}");
+    words[at[0] - 1].parse().unwrap()
+}
+
+#[test]
+fn a_value_too_long_for_a_one_line_field_is_drawn_smaller_and_whole() {
+    let datasets = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+        <xfa:data><form1><Page><To/></Page></form1></xfa:data></xfa:datasets>";
+    let (mut engine, mut session, reply) = session_with(source(NARROW_TEMPLATE, datasets, None));
+    assert_eq!(reply["info"]["xfaRendered"], true, "{reply}");
+    let at_open = listed(&mut engine, &mut session, 0);
+    assert_eq!(names(&at_open), ["To[0]"]);
+    fill(
+        &mut engine,
+        &mut session,
+        &at_open[0],
+        json!("Condominium Corporation No. 1"),
+    );
+    let short = normal_stream(
+        doc(&session),
+        &field_named(doc(&session), "form1[0].Page[0].To[0]"),
+    );
+    assert_eq!(tf_size(&short), 10.0, "{short}");
+    let name = "Maple-Riverside Common Element Condominium Corporation No. 123";
+    let filled = listed(&mut engine, &mut session, 0);
+    fill(&mut engine, &mut session, &filled[0], json!(name));
+    let saved = save(&mut engine, &mut session);
+    // In the session, and in the saved file opened again (laid out again
+    // only when something asks for it: here the stored appearance is read).
+    let reopened = Document::open_owned(saved, Default::default()).unwrap();
+    for document in [doc(&session), &reopened] {
+        let widget = field_named(document, "form1[0].Page[0].To[0]");
+        assert_eq!(text_of(get(document, &widget, b"V")), name);
+        assert_eq!(
+            get(document, &widget, b"DA").as_string().unwrap(),
+            b"/Helv 10 Tf 0 0 0 rg",
+            "the form's size stays in /DA"
+        );
+        let stream = normal_stream(document, &widget);
+        assert!(stream.contains(&format!("({name}) Tj")), "{stream}");
+        let size = tf_size(&stream);
+        // Helvetica's 10 pt line is some 300 pt; the box holds 254.
+        assert!((7.5..9.0).contains(&size), "size {size}: {stream}");
+    }
+    assert!(datasets_text(doc(&session)).contains(&format!("<To>{name}</To>")));
+}
+
 #[test]
 fn a_fill_recalculates_the_field_that_depends_on_it() {
     let datasets = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\

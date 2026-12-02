@@ -1214,6 +1214,46 @@ fn auto_size_fills_a_tall_box_and_fits_a_long_value() {
     assert!(ink[0] > 100.4 && ink[2] < 199.6, "ink {ink:?}");
 }
 
+/// The one size a form's text is shown at.
+fn shown_size(shown: &Shown) -> f64 {
+    let sizes = tf_sizes(&shown.normal().ops());
+    assert!(!sizes.is_empty(), "no Tf");
+    let size = sizes[0];
+    assert!(sizes.iter().all(|s| *s == size), "{sizes:?}");
+    size
+}
+
+/// A value wider than its box at the size /DA asks for is drawn smaller
+/// and whole; one that fits keeps the size; nothing is drawn below 4 pt to
+/// make it fit, and a /DA size already below that is left alone.
+#[test]
+fn a_long_value_at_a_fixed_size_is_drawn_smaller_to_fit() {
+    let fixed = |q: u8, size: u8| {
+        format!("/FT /Tx /T (x) /Rect [100 700 360 719] /Q {q} /DA (/Helv {size} Tf 0 g)")
+    };
+    let short = show(&fixed(0, 10), Some("Condominium Corporation No. 1"));
+    assert_eq!(shown_size(&short), 10.0);
+    let value = "Maple-Riverside Common Element Condominium Corporation No. 123";
+    for q in 0..3 {
+        let long = show(&fixed(q, 10), Some(value));
+        let size = shown_size(&long);
+        assert!((7.0..10.0).contains(&size), "/Q {q}: size {size}");
+        let drawn = long.normal().drawn();
+        assert_eq!(drawn.compact(), value.replace(' ', ""), "/Q {q}");
+        assert_eq!(drawn.ink_outside(long.rect), 0, "/Q {q}");
+        // Inside the 2 pt margins, so nothing is cut by the box's clip, and
+        // no smaller than the width asks for.
+        let ink = drawn.ink_box(long.rect).unwrap();
+        assert!(ink[0] >= 102.5 && ink[2] <= 357.5, "/Q {q}: ink {ink:?}");
+        assert!(ink[2] - ink[0] > 245.0, "/Q {q}: ink {ink:?}");
+    }
+    let endless = show(&fixed(0, 10), Some(&value.repeat(6)));
+    assert_eq!(shown_size(&endless), 4.0, "the minimum, cut at the box");
+    assert_eq!(endless.normal().drawn().ink_outside(endless.rect), 0);
+    let tiny = show(&fixed(0, 3), Some(&value.repeat(6)));
+    assert_eq!(shown_size(&tiny), 3.0, "a size under the minimum is kept");
+}
+
 // ------------------------------------------------------------------ 6. multiline auto size
 
 fn words(count: usize) -> String {
@@ -1268,6 +1308,34 @@ fn multiline_auto_size_is_between_4_and_12_points() {
     );
     let middle = size("100 600 200 640", &words(300));
     assert!((4.0..12.0).contains(&middle), "{middle}");
+}
+
+/// A multiline value with more lines than its box holds at the size /DA
+/// asks for is drawn at the size auto size would pick; one that fits keeps
+/// the size, whatever empty lines it ends with.
+#[test]
+fn a_long_multiline_value_at_a_fixed_size_is_drawn_smaller_to_fit() {
+    let fixed = multiline("100 600 200 640", "");
+    let auto = "/FT /Tx /Ff 4096 /T (x) /Rect [100 600 200 640] /DA (/Helv 0 Tf 0 g)";
+    let value = words(300);
+    let shown = show(&fixed, Some(&value));
+    let size = shown_size(&shown);
+    assert!((4.0..12.0).contains(&size), "size {size}");
+    assert_eq!(size, shown_size(&show(auto, Some(&value))));
+    let drawn = shown.normal().drawn();
+    assert_eq!(drawn.compact(), value.replace(' ', ""), "every line drawn");
+    assert_eq!(drawn.ink_outside(shown.rect), 0);
+    assert_eq!(shown_size(&show(&fixed, Some("one\ntwo"))), 12.0);
+    assert_eq!(shown_size(&show(&fixed, Some("one\ntwo\n\n\n\n\n"))), 12.0);
+    assert_eq!(
+        shown_size(&show(&fixed, Some(&words(4000)))),
+        4.0,
+        "nothing fits: the minimum"
+    );
+    // A box too short for one line at its size keeps the size for one line.
+    let low = multiline("100 600 200 610", "");
+    assert_eq!(shown_size(&show(&low, Some("one"))), 12.0);
+    assert!(shown_size(&show(&low, Some("one\ntwo"))) < 12.0);
 }
 
 // ------------------------------------------------------------------ 7. comb
